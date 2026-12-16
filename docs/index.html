@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="tauri-frontend-compiler is a browser-only TypeScript library to preview Tauri frontends, export Tauri v2 projects and build desktop installers and Android APKs with GitHub Actions."
+    />
+    <title>tauri-frontend-compiler</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="wrap header-row">
+        <a class="brand" href="./">
+          <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+            <rect x="2" y="2" width="28" height="28" rx="7" fill="#0f172a" stroke="#38bdf8" stroke-width="2" />
+            <path d="M9 12l4-4 6 6-4 4z" fill="#38bdf8" />
+            <path d="M14 21l4-4 5 5-4 4z" fill="#818cf8" />
+          </svg>
+          <span>tauri-frontend-compiler</span>
+        </a>
+        <nav aria-label="Main">
+          <a href="#demo">Demo</a>
+          <a href="#features">Features</a>
+          <a href="#quick-start">Quick start</a>
+          <a href="#builds">Builds</a>
+          <a href="https://github.com/Spuds0588/tauri-frontend-compiler" class="nav-github">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="wrap">
+          <p class="eyebrow">Browser-only TypeScript library</p>
+          <h1>Preview Tauri frontends. Export Tauri v2 projects. Build real installers.</h1>
+          <p class="lede">
+            A library for browser IDEs. It compiles your frontend in the browser, previews it with an
+            in-memory Tauri shim, exports a complete Tauri v2 project, and starts real desktop and
+            Android builds on GitHub Actions. No server. No tokens stored.
+          </p>
+          <div class="hero-actions">
+            <a class="button primary" href="#demo">Try the live preview</a>
+            <a class="button" href="https://github.com/Spuds0588/tauri-frontend-compiler">View source on GitHub</a>
+          </div>
+          <ul class="hero-points">
+            <li>TypeScript and JSX compile in the browser with Sucrase</li>
+            <li>Vanilla, React and Preact templates with generated icons</li>
+            <li>Desktop installers and Android debug APKs from one workflow</li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="demo" class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Live demo</p>
+              <h2>Run a generated project right here</h2>
+              <p>
+                This page uses the library itself. Pick a template, try the form, then download the
+                full project ZIP. In the preview, <code>invoke()</code> calls go to the host mock
+                below; formatting, CSS, assets and modules all run in the browser.
+              </p>
+            </div>
+          </div>
+
+          <div class="demo-card">
+            <div class="demo-toolbar">
+              <div class="tabs" role="tablist" aria-label="Template framework">
+                <button type="button" role="tab" data-framework="vanilla" aria-selected="true">Vanilla</button>
+                <button type="button" role="tab" data-framework="react" aria-selected="false" tabindex="-1">React</button>
+                <button type="button" role="tab" data-framework="preact" aria-selected="false" tabindex="-1">Preact</button>
+              </div>
+              <div class="demo-actions">
+                <button type="button" id="demo-reload" class="button small">Reload preview</button>
+                <button type="button" id="demo-download" class="button small primary">Download project ZIP</button>
+              </div>
+            </div>
+            <p id="demo-status" class="demo-status" role="status">Preparing preview...</p>
+            <pre id="demo-error" class="demo-error" hidden></pre>
+            <div id="demo-mount" class="demo-mount"></div>
+            <p class="demo-note">
+              React and Preact packages load from <code>esm.sh</code>, so their previews need network
+              access. The preview only runs the web frontend. Rust commands are mocks.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section id="features" class="section alt">
+        <div class="wrap">
+          <p class="eyebrow">What it does</p>
+          <h2>Everything a browser IDE needs for Tauri v2</h2>
+          <div class="cards">
+            <article class="card">
+              <h3>In-browser preview</h3>
+              <p>
+                Compile TypeScript and JSX to ES modules with Sucrase. Blob URLs and an import map
+                handle relative imports, cycles, CSS, JSON, raw text and local assets.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Tauri shim and mocks</h3>
+              <p>
+                Preview with <code>@tauri-apps/api</code> core, event and path modules plus dialog,
+                opener, clipboard and fs plugins. Send commands to your own JavaScript handlers.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Complete project export</h3>
+              <p>
+                Generate Vite frontends in vanilla, React or Preact, a Rust backend, capability files,
+                <code>tauri.conf.json</code>, PNG/ICO/ICNS icons and a GitHub Actions workflow.
+              </p>
+            </article>
+            <article class="card">
+              <h3>One-call publishing</h3>
+              <p>
+                Publish all project files in one commit with the GitHub Git Data API, create the
+                repository when needed, and trigger the build workflow. Tokens stay in memory.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Desktop installers</h3>
+              <p>
+                A matrix workflow builds Windows, macOS (Apple Silicon and Intel) and Linux bundles
+                with <code>tauri-action</code> and creates a draft GitHub release.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Android APK</h3>
+              <p>
+                A second job installs Java 21, the Android SDK and NDK r27d, initializes the Android
+                project, builds a debug APK and uploads it as a workflow artifact.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="quick-start" class="section">
+        <div class="wrap two-col">
+          <div>
+            <p class="eyebrow">Quick start</p>
+            <h2>Small API, plain browser APIs</h2>
+            <p>
+              The package is ESM with TypeScript types. There is no server and no browser-side native
+              compiler. Native builds run on GitHub runners, so the browser only needs
+              <code>fetch</code>.
+            </p>
+            <p>
+              Preview, export a ZIP, publish, and start a build:
+            </p>
+            <ul class="check-list">
+              <li><code>createTauriProject()</code> builds every project file in memory.</li>
+              <li><code>mountPreview()</code> shows it in a sandboxed iframe.</li>
+              <li><code>exportProjectZip()</code> and <code>downloadProjectZip()</code> export it.</li>
+              <li><code>publishProject()</code> commits files; <code>triggerWorkflow()</code> starts a build.</li>
+            </ul>
+          </div>
+          <pre class="code-block"><code>import {
+  createTauriProject,
+  exportProjectZip,
+  mountPreview,
+  publishProject,
+  triggerWorkflow,
+} from 'tauri-frontend-compiler';
+
+const project = createTauriProject({
+  name: 'my-app',
+  productName: 'My App',
+  identifier: 'com.example.myapp',
+  framework: 'react', // 'vanilla' | 'react' | 'preact'
+});
+
+// Preview in an iframe. invoke() calls run your handlers first.
+const preview = await mountPreview(
+  document.querySelector('#preview'),
+  project,
+  {
+    commands: {
+      greet: ({ name }) => `Hello, ${String(name)}!`,
+    },
+  },
+);
+
+// Export a ZIP, or call downloadProjectZip(project).
+const zipBytes = exportProjectZip(project);
+
+// Publish and start a real build on GitHub Actions.
+const published = await publishProject(project, {
+  token: githubToken,
+  repo: 'my-app',
+});
+const build = await triggerWorkflow({
+  token: githubToken,
+  owner: published.owner,
+  repo: published.repo,
+  ref: published.branch,
+});
+console.log(build.runUrl);
+preview.destroy();</code></pre>
+        </div>
+      </section>
+
+      <section id="builds" class="section alt">
+        <div class="wrap">
+          <p class="eyebrow">From browser to executable</p>
+          <h2>How a build works</h2>
+          <ol class="steps">
+            <li>
+              <h3>Generate or import</h3>
+              <p>
+                Create a project from a template or pass your own files. The export includes the
+                frontend, Rust backend, icons and workflow.
+              </p>
+            </li>
+            <li>
+              <h3>Publish</h3>
+              <p>
+                Push the files to a public or private GitHub repository with a fine-grained token.
+                The library never stores the token.
+              </p>
+            </li>
+            <li>
+              <h3>Run the workflow</h3>
+              <p>
+                Trigger <strong>Build Tauri app</strong> on the default branch, a <code>release</code>
+                branch push, or a <code>v*</code> tag.
+              </p>
+            </li>
+            <li>
+              <h3>Get the files</h3>
+              <p>
+                Desktop jobs attach installers to a draft release tagged <code>app-v&lt;version&gt;</code>.
+                The Android job uploads the <code>android-apk</code> artifact.
+              </p>
+            </li>
+          </ol>
+          <div class="limits">
+            <h3>Limits to know</h3>
+            <ul>
+              <li>The browser preview runs only the web frontend. Rust commands are mocked, not executed.</li>
+              <li>The preview iframe allows scripts and same-origin so apps can call host handlers. Preview only trusted code.</li>
+              <li>The Android artifact is a debug APK signed with the debug key. Use your own signing key and secrets for Google Play.</li>
+              <li>Other Tauri APIs fall through to <code>esm.sh</code> and need host command mocks until you add them.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap footer-row">
+        <p>
+          <strong>tauri-frontend-compiler</strong> &middot; MIT License &middot;
+          <a href="https://github.com/Spuds0588/tauri-frontend-compiler">GitHub</a> &middot;
+          <a href="https://github.com/Spuds0588/tauri-frontend-compiler/blob/main/README.md">README</a> &middot;
+          <a href="https://github.com/Spuds0588/tauri-frontend-compiler/blob/main/LICENSE">License</a>
+        </p>
+        <p class="muted">Preview in the browser. Build for desktop and Android on GitHub Actions.</p>
+      </div>
+    </footer>
+
+    <script type="module" src="./assets/site.js"></script>
+  </body>
+</html>

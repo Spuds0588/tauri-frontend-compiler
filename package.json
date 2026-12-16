@@ -1,0 +1,46 @@
+{
+  "name": "tauri-frontend-compiler",
+  "version": "0.1.0",
+  "description": "Browser-only library to preview Tauri frontends, export Tauri v2 projects as ZIP, and build desktop and Android installers through GitHub Actions.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://spuds0588.github.io/tauri-frontend-compiler/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Spuds0588/tauri-frontend-compiler.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Spuds0588/tauri-frontend-compiler/issues"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:site": "npm run build && esbuild site/main.js --bundle --format=esm --minify --outfile=docs/assets/site.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "es-module-lexer": "^3.0.6",
+    "fflate": "^0.8.4",
+    "sucrase": "^3.35.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.7",
+    "@types/node": "^20.19.0"
+  }
+}

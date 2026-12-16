@@ -1,0 +1,152 @@
+import type { WorkflowOptions } from './types.js';
+
+const LINUX_SYSTEM_DEPS = [
+  'libwebkit2gtk-4.1-dev',
+  'libappindicator3-dev',
+  'librsvg2-dev',
+  'patchelf',
+  'xdg-utils',
+].join(' ');
+
+/**
+ * Generate the GitHub Actions workflow that builds desktop installers and,
+ * optionally, an Android APK. `tauri-action` creates a draft GitHub release
+ * with the desktop bundles. The Android job uploads an APK artifact.
+ */
+export function createWorkflowYaml(options: WorkflowOptions = {}): string {
+  const android = options.android ?? true;
+  const productName = (options.productName ?? 'App').replace(/'/g, "''");
+  const nodeVersion = options.nodeVersion ?? 'lts/*';
+
+  const desktopJob = `  desktop:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: 'macos-latest' # Apple Silicon
+            args: '--target aarch64-apple-darwin'
+          - platform: 'macos-latest' # Intel
+            args: '--target x86_64-apple-darwin'
+          - platform: 'ubuntu-22.04'
+            args: ''
+          - platform: 'windows-latest'
+            args: ''
+    runs-on: \${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '${nodeVersion}'
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: \${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${LINUX_SYSTEM_DEPS}
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Build app and publish installers
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: app-v__VERSION__
+          releaseName: '${productName} v__VERSION__'
+          releaseBody: 'Download the installer for your platform below.'
+          releaseDraft: true
+          prerelease: false
+          args: \${{ matrix.args }}`;
+
+  const androidJob = `  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '${nodeVersion}'
+
+      - name: Install Rust stable with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
+          link-to-sdk: true
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Initialize Android project
+        env:
+          NDK_HOME: \${{ steps.setup-ndk.outputs.ndk-path }}
+        run: npm run tauri android init -- --ci --skip-targets-install
+
+      - name: Generate app icons
+        env:
+          NDK_HOME: \${{ steps.setup-ndk.outputs.ndk-path }}
+        run: npm run tauri icon src-tauri/icons/app-icon.png
+
+      - name: Build Android APK
+        env:
+          NDK_HOME: \${{ steps.setup-ndk.outputs.ndk-path }}
+        run: npm run tauri android build -- --debug --apk --target aarch64
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error`;
+
+  const jobs = android ? `${desktopJob}\n\n${androidJob}` : desktopJob;
+
+  return `name: Build Tauri app
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - release
+    tags:
+      - 'v*'
+
+jobs:
+${jobs}
+`;
+}
