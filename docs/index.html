@@ -102,8 +102,9 @@
             <article class="card">
               <h3>In-browser preview</h3>
               <p>
-                Compile TypeScript and JSX to ES modules with Sucrase. Blob URLs and an import map
-                handle relative imports, cycles, CSS, JSON, raw text and local assets.
+                Compile TypeScript and JSX to ES modules with Sucrase. Blob or data URLs and an import
+                map handle relative imports, cycles, CSS, JSON, raw text and local assets. Sandboxed
+                frames reach host commands through a postMessage bridge.
               </p>
             </article>
             <article class="card">
@@ -124,7 +125,8 @@
               <h3>One-call publishing</h3>
               <p>
                 Publish all project files in one commit with the GitHub Git Data API, create the
-                repository when needed, and trigger the build workflow. Tokens stay in memory.
+                repository when needed for a personal owner or an organization, and trigger the build
+                workflow. Tokens stay in memory.
               </p>
             </article>
             <article class="card">
@@ -151,16 +153,19 @@
             <p class="eyebrow">Quick start</p>
             <h2>Small API, plain browser APIs</h2>
             <p>
-              The package is ESM with TypeScript types. There is no server and no browser-side native
-              compiler. Native builds run on GitHub runners, so the browser only needs
-              <code>fetch</code>.
+              The package is ESM with TypeScript types. It also builds to one browser script at
+              <code>dist/browser/tauri-frontend-compiler.js</code> with global
+              <code>TauriFrontendCompiler</code>, plus <code>VERSION</code> and <code>COMMIT</code>.
+              There is no server and no browser-side native compiler. Native builds run on GitHub
+              runners, so the browser only needs <code>fetch</code>.
             </p>
             <p>
               Preview, export a ZIP, publish, and start a build:
             </p>
             <ul class="check-list">
               <li><code>createTauriProject()</code> builds every project file in memory.</li>
-              <li><code>mountPreview()</code> shows it in a sandboxed iframe.</li>
+              <li><code>mountPreview()</code> shows it in a sandboxed iframe. Works without <code>allow-same-origin</code> too.</li>
+              <li><code>compilePreview()</code> reports <code>errors</code>; set <code>throwOnError</code> to reject with <code>PreviewCompileError</code>.</li>
               <li><code>exportProjectZip()</code> and <code>downloadProjectZip()</code> export it.</li>
               <li><code>publishProject()</code> commits files; <code>triggerWorkflow()</code> starts a build.</li>
             </ul>
@@ -248,7 +253,7 @@ preview.destroy();</code></pre>
             <h3>Limits to know</h3>
             <ul>
               <li>The browser preview runs only the web frontend. Rust commands are mocked, not executed.</li>
-              <li>The preview iframe allows scripts and same-origin so apps can call host handlers. Preview only trusted code.</li>
+              <li>The preview iframe allows scripts and same-origin by default. It can also run with only <code>allow-scripts</code>; host commands then use postMessage. Preview only trusted code.</li>
               <li>The Android artifact is a debug APK signed with the debug key. Use your own signing key and secrets for Google Play.</li>
               <li>Other Tauri APIs fall through to <code>esm.sh</code> and need host command mocks until you add them.</li>
             </ul>

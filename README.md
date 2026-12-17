@@ -67,6 +67,27 @@ has no default export. Import the named functions:
 import { createTauriProject, mountPreview } from 'tauri-frontend-compiler';
 ~~~
 
+### Single-file browser bundle
+
+`npm run build` also writes `dist/browser/tauri-frontend-compiler.js`. It
+contains the whole library, its dependencies and all exports as one script
+with the global name `TauriFrontendCompiler`. The file banner and the
+`VERSION` and `COMMIT` exports identify the build.
+
+~~~html
+<script src="./tauri-frontend-compiler.js"></script>
+<script>
+  const compiler = window.TauriFrontendCompiler;
+  console.log(compiler.VERSION, compiler.COMMIT);
+  const project = compiler.createTauriProject({ name: 'my-app' });
+</script>
+~~~
+
+The bundle is in `dist/` (included in the npm package) and is available as
+the `tauri-frontend-compiler/browser` export path. Copy the one file into an
+IDE, notebook or other page that cannot use bare npm imports. It needs no
+build step and no server.
+
 ## Quick start
 
 ~~~ts
@@ -236,6 +257,29 @@ Command handlers receive the `args` object from `invoke(command, args)`.
 They can return a value or a `Promise`. A thrown error rejects the app's
 `invoke()` call with the same message.
 
+`mountPreview` installs the command handlers on the parent window. If the
+iframe is sandboxed without `allow-same-origin`, the parent window is not
+accessible. The shim then sends `invoke()` calls to the parent with
+`postMessage` and a random per-build token. `mountPreview` answers these
+messages, so commands work in both modes. When the sandbox has no
+`allow-same-origin`, `mountPreview` also switches compiled modules to
+`data:` URLs, because an opaque origin cannot load the parent's blob URLs.
+
+~~~ts
+// A strict sandbox still supports host commands.
+const handle = await mountPreview(container, project, {
+  sandbox: 'allow-scripts', // no allow-same-origin
+  commands: { greet: ({ name }) => `Hello, ${String(name)}!` },
+});
+~~~
+
+Custom hosts can use the same bridge. Take `bridgeToken` from the
+`compilePreview()` result, put the HTML in a frame, and listen for `message`
+events on the host window. Requests have `{ source: 'tauri-preview', type:
+'hello' | 'invoke', token }`. Send `{ source: 'tauri-preview-host', type:
+'ready', token }` back for `hello`, and `{ source: 'tauri-preview-host',
+type: 'result', token, id, ok, value | error }` for `invoke`.
+
 The generated templates call `invoke('greet', { name })`. To try the preview
 without a project, use the home page demo or the quick start above.
 
@@ -249,10 +293,11 @@ How the preview handles a project:
   file exists, the error lists the HTML files it found.
 - **Code:** TypeScript and JSX are transformed with Sucrase. Plain JavaScript
   passes through unchanged.
-- **Modules:** each module becomes a blob URL. An import map connects
-  synthetic specifiers to those URLs, so import cycles work. Imports without
-  an extension resolve to `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`,
-  `.json` and `.css`, and to index files such as `index.ts`.
+- **Modules:** each module becomes a blob URL (or a `data:` URL when
+  `moduleUrls: 'data'`). An import map connects synthetic specifiers to those
+  URLs, so import cycles work. Imports without an extension resolve to `.ts`,
+  `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.json` and `.css`, and to index
+  files such as `index.ts`.
 - **CSS:** CSS files and `<link rel="stylesheet">` tags are injected as
   `<style>` tags. Local `url(...)` references become data URLs.
 - **Assets:** HTML media files and asset URLs in JS/TS (for example
@@ -282,8 +327,10 @@ Options for `compilePreview` and `mountPreview`:
 | `mockFs` | `{}` | Initial files for the in-memory filesystem. |
 | `title` | none | Replace (or add) the document title. |
 | `commands` | `{}` | `mountPreview` only. Handlers for `invoke(command, args)`. |
-| `sandbox` | scripts, same-origin, forms, modals, popups, downloads | Iframe sandbox attribute, or `false` to omit it. |
+| `sandbox` | scripts, same-origin, forms, modals, popups, downloads | Iframe sandbox attribute, or `false` to omit it. Without `allow-same-origin`, module URLs become data URLs and commands use the postMessage bridge. |
 | `iframeTitle` | `Tauri app preview` | Title for the generated iframe. |
+| `moduleUrls` | `blob` | `blob` or `data`. `mountPreview` selects `data` when the sandbox has no `allow-same-origin`. |
+| `throwOnError` | `false` | Reject with `PreviewCompileError` when `errors` is not empty. The error has an `errors` array. |
 
 Use a custom package source or offline URLs:
 
@@ -315,12 +362,17 @@ const handle = await mountPreview(container, reactProject, {
 Other entry points:
 
 - `compilePreview(files, options)` does not need a DOM. It returns
-  `{ html, entry, modules, importMap, warnings, revoke() }`. Call `revoke()`
-  when you are done with the blob URLs. Use it in tests or in a web worker.
+  `{ html, entry, modules, importMap, warnings, errors, bridgeToken,
+  revoke() }`. `warnings` holds non-fatal notes. `errors` holds compile
+  errors; the affected module throws when the preview imports it. Pass
+  `throwOnError: true` to reject with `PreviewCompileError` instead. Call
+  `revoke()` when you are done with the blob URLs. Use it in tests or in a
+  web worker.
 - `createPreviewUrl(files, options)` returns `{ url, build, setCommands,
   revoke }` for a new tab. Open `url` with `window.open(url, '_blank')` and
-  keep the opener window, because the shim finds the host handlers on the
-  opener window. Call `revoke()` when the tab is closed.
+  keep the opener window. The shim finds host handlers on the opener window,
+  or uses the postMessage bridge if direct access is blocked. Call
+  `revoke()` when the tab is closed.
 - `createInlineShimScript(options)` and `SHIM_MODULES` are exported if you
   build your own preview page.
 
@@ -332,12 +384,14 @@ call `setCommands` before you mount another one.
 
 Notes:
 
-- The iframe points to the compiled HTML and its modules through blob URLs.
-  The shim runs before any app module.
+- The iframe points to the compiled HTML and its modules through blob URLs
+  or data URLs. The shim runs before any app module.
 - Set `sandbox: false` only for trusted code. The default sandbox allows
-  scripts and same-origin so the app can reach the host command handlers.
+  scripts and same-origin. A sandbox with only `allow-scripts` still reaches
+  host command handlers through the postMessage bridge.
 - `reload()` revokes the old build and compiles again. It keeps earlier
-  command handlers and merges new options.
+  command handlers and merges new options. If compilation fails with
+  `throwOnError: true`, the old preview stays in place.
 
 ### 3. Export the ZIP
 
@@ -387,7 +441,10 @@ console.log(published);
 Behavior:
 
 - Missing repository: creates it (public by default, no auto-init), then
-  commits the files as the first commit on `main`.
+  commits the files as the first commit on `main`. `owner` can be a personal
+  account or an organization. The function reads the token's login (unless
+  you pass `login`) and uses `/user/repos` when `owner` matches that login, or
+  `/orgs/{owner}/repos` otherwise.
 - Existing repository, existing branch: adds a commit on top of the branch
   head and keeps the other files in the repository.
 - Existing repository, new branch: creates the branch from the default
@@ -400,7 +457,8 @@ Behavior:
   `method`, `path` and the GitHub error message.
 
 Options also accept `apiUrl` (for GitHub Enterprise, default
-`https://api.github.com`) and a custom `fetch`:
+`https://api.github.com`), `login` (the token user's login, to skip the
+lookup when creating a repository) and a custom `fetch`:
 
 ~~~ts
 const published = await publishProject(project, {
@@ -595,6 +653,8 @@ macOS. Linux and Android builds run on Linux.
 | `mountPreview(target, files, options)` | Compile and show a preview in an iframe. |
 | `createPreviewUrl(files, options)` | Compile a preview into a blob URL for a new tab. |
 | `createInlineShimScript(options)` | Get the shim script text. |
+| `PreviewCompileError` | Error class thrown when `throwOnError` is true. It has an `errors` array. |
+| `VERSION`, `COMMIT` | Version and git commit of the library build. |
 | `exportProjectZip(files, options)` | Return ZIP bytes. |
 | `downloadProjectZip(files, filename?)` | Start a ZIP download. |
 | `publishProject(files, options)` | Commit files to GitHub. |
@@ -623,9 +683,10 @@ All public functions and types have TypeScript declarations in `dist/`.
   plugin modules fall through to esm.sh and call
   `window.__TAURI_INTERNALS__.invoke`; unimplemented plugin commands reject
   until you mock them in `commands`.
-- The preview iframe allows scripts and same-origin by default so the app can
-  reach the host handlers. Only preview code you trust.
-- Preview blob URLs and the in-memory filesystem are per build and are
+- The preview iframe allows scripts and same-origin by default. It can also
+  run with `sandbox: 'allow-scripts'`; modules then use data URLs and commands
+  use the postMessage bridge. Only preview code you trust.
+- Preview module URLs and the in-memory filesystem are per build and are
   discarded on `destroy()` or reload.
 - Never put tokens, certificate files or signing keys in project files or the
   browser. Keep them in memory for the API call, or in GitHub secrets for the
@@ -639,7 +700,12 @@ All public functions and types have TypeScript declarations in `dist/`.
   path. Pass `entry` with one of the HTML files named in the error.
 - **Preview is blank with React or Preact**: check the network access to
   esm.sh, or supply `importMap` with URLs your page can reach. Check
-  `handle.build.warnings` for unresolved imports.
+  `handle.build.errors` for compile errors and unresolved imports. Use
+  `throwOnError: true` to catch them as a rejected promise.
+- **Commands do not run in a custom sandboxed iframe**: use `mountPreview` so
+  the postMessage bridge is installed. If you host the preview HTML yourself,
+  answer the bridge messages described in [Preview in the browser](#2-preview-in-the-browser),
+  or pass `moduleUrls: 'data'` and use direct same-origin access.
 - **"No preview handler for command ..."**: add a function with that command
   name to `commands`, or call `handle.setCommands()`.
 - **Preview shows the old built bundle**: pass `entry: 'dist/index.html'`,
@@ -674,10 +740,11 @@ bundles the home page script into `docs/assets/site.js`.
 
 ## Development
 
-- `npm test` runs 37 unit tests (project generation, icons, ZIP, preview
+- `npm test` runs 43 unit tests (project generation, icons, ZIP, preview
   compilation, shim runtime in a VM, GitHub API with a mock server).
 - `npm run typecheck` checks TypeScript.
-- `npm run build` writes `dist/`.
+- `npm run build` writes `dist/`, including the single-file browser bundle at
+  `dist/browser/tauri-frontend-compiler.js`.
 - `npm run build:site` bundles the home page script into `docs/assets/site.js`.
 
 Browser preview was checked in headless Chrome for the three generated
@@ -685,7 +752,9 @@ templates, official `create-tauri-app` React 19 and vanilla projects (source
 and built `dist/`), and a kitchen-sink app that covers host commands, events,
 dialogs, opener overrides, clipboard, filesystem mocks, paths, dynamic imports,
 cycles, JSON and `?raw` imports, local assets, CSS, inline modules and classic
-scripts.
+scripts. The single-file browser bundle and a sandboxed iframe
+(`sandbox: 'allow-scripts'`) were checked too: modules used data URLs and host
+commands worked through the postMessage bridge.
 
 Real builds are checked too: an exported project was built locally with
 `npm run tauri build` on Linux for the React and Preact templates, and the

@@ -70,7 +70,9 @@ async function renderDemo(framework) {
       return;
     }
     activeHandle = handle;
-    if (handle.build.warnings.length > 0) {
+    if (handle.build.errors.length > 0) {
+      showError(handle.build.errors.join('\n'));
+    } else if (handle.build.warnings.length > 0) {
       showError(handle.build.warnings.join('\n'));
     }
     setStatus(

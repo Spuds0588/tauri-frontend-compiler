@@ -1,7 +1,9 @@
 import { init, parse } from 'es-module-lexer';
 import { transform } from 'sucrase';
 import {
+  bytesToBase64,
   bytesToDataUrl,
+  encodeText,
   isTauriProject,
   joinProjectPath,
   mimeTypeForPath,
@@ -13,7 +15,7 @@ import {
 } from '../files.js';
 import { detectJsxImportSource, readTauriConfig } from '../project.js';
 import type { FileContent, FileInput, TauriProject } from '../types.js';
-import { createInlineShimScript, SHIM_MODULES } from './shim.js';
+import { createBridgeToken, createInlineShimScript, SHIM_MODULES } from './shim.js';
 
 export const DEFAULT_CDN = 'https://esm.sh';
 export const LOCAL_MODULE_PREFIX = '__tauri_preview__/';
@@ -94,6 +96,13 @@ export interface CompilePreviewOptions {
   mockFs?: Record<string, string>;
   /** Replaces the document title in the preview HTML. */
   title?: string;
+  /**
+   * How to expose compiled modules in the import map. Defaults to `blob`.
+   * Use `data` for sandboxed frames without `allow-same-origin`.
+   */
+  moduleUrls?: 'blob' | 'data';
+  /** Reject with `PreviewCompileError` when any compile error is recorded. Defaults to false. */
+  throwOnError?: boolean;
 }
 
 export interface PreviewModule {
@@ -111,8 +120,23 @@ export interface PreviewBuild {
   modules: PreviewModule[];
   importMap: Record<string, string>;
   warnings: string[];
+  /** Compile errors. Affected modules throw when the preview imports them. */
+  errors: string[];
+  /** Token used for the postMessage preview host bridge. */
+  bridgeToken: string;
   /** Revoke all blob URLs created for this build. */
   revoke(): void;
+}
+
+/** Error thrown by `compilePreview` with `throwOnError: true`. */
+export class PreviewCompileError extends Error {
+  readonly errors: string[];
+
+  constructor(errors: string[]) {
+    super(`Preview compile failed:\n- ${errors.join('\n- ')}`);
+    this.name = 'PreviewCompileError';
+    this.errors = errors;
+  }
 }
 
 interface ModuleRecord {
@@ -287,6 +311,8 @@ export async function compilePreview(
 ): Promise<PreviewBuild> {
   const files = toFileMap(input);
   const warnings: string[] = [];
+  const errors: string[] = [];
+  const bridgeToken = createBridgeToken();
   const cdn = (options.cdn ?? DEFAULT_CDN).replace(/\/+$/, '');
   const jsxImportSource =
     options.jsxImportSource ??
@@ -320,7 +346,7 @@ export async function compilePreview(
 
   const resolveBareSpecifier = (specifier: string, importer: string): string => {
     if (specifier.startsWith('node:')) {
-      warnings.push(
+      errors.push(
         `Cannot import "${specifier}" from "${importer}" in the browser preview.`,
       );
       return addVirtualModule(
@@ -395,7 +421,7 @@ export async function compilePreview(
         resolved = resolveRelativePath(importer, clean);
       }
       if (resolved === null) {
-        warnings.push(`Import "${rawSpecifier}" in "${importer}" escapes the project root.`);
+        errors.push(`Import "${rawSpecifier}" in "${importer}" escapes the project root.`);
         return addVirtualModule(
           `__missing__/${rawSpecifier}`,
           errorModule(`Cannot resolve "${rawSpecifier}" from "${importer}".`),
@@ -403,7 +429,7 @@ export async function compilePreview(
       }
       const filePath = findModuleFile(resolved);
       if (!filePath) {
-        warnings.push(`Cannot resolve "${rawSpecifier}" from "${importer}".`);
+        errors.push(`Cannot resolve "${rawSpecifier}" from "${importer}".`);
         return addVirtualModule(
           `__missing__/${resolved || rawSpecifier}`,
           errorModule(`Cannot resolve "${rawSpecifier}" from "${importer}".`),
@@ -447,7 +473,7 @@ export async function compilePreview(
     try {
       [imports] = parse(code);
     } catch (error) {
-      warnings.push(`Could not parse imports in "${label}": ${compileErrorMessage(error)}`);
+      errors.push(`Could not parse imports in "${label}": ${compileErrorMessage(error)}`);
       return errorModule(`Could not parse imports in "${label}": ${compileErrorMessage(error)}`);
     }
     const replacements: { start: number; end: number; text: string }[] = [];
@@ -480,7 +506,7 @@ export async function compilePreview(
     const content = files.get(filePath);
     if (content === undefined) {
       const message = `File not found: "${filePath}".`;
-      warnings.push(message);
+      errors.push(message);
       modules.set(filePath, { path: filePath, code: errorModule(message) });
       return;
     }
@@ -523,7 +549,7 @@ export async function compilePreview(
       modules.set(filePath, { path: filePath, code });
     } catch (error) {
       const message = `Failed to compile "${filePath}": ${compileErrorMessage(error)}`;
-      warnings.push(message);
+      errors.push(message);
       modules.set(filePath, { path: filePath, code: errorModule(message) });
     }
   };
@@ -537,7 +563,7 @@ export async function compilePreview(
       return addVirtualModule(key, rewritten);
     } catch (error) {
       const message = `Failed to compile inline module in "${entry}": ${compileErrorMessage(error)}`;
-      warnings.push(message);
+      errors.push(message);
       return addVirtualModule(key, errorModule(message));
     }
   };
@@ -609,7 +635,7 @@ export async function compilePreview(
         const resolved = resolveAssetPath(src, entry, entryDir, files);
         if (!resolved) {
           const message = `Cannot resolve script "${src}" from "${entry}".`;
-          warnings.push(message);
+          errors.push(message);
           output += `<script>console.error(${JSON.stringify(message)});</script>`;
           continue;
         }
@@ -663,9 +689,17 @@ export async function compilePreview(
     }
   }
 
-  // Create blob URLs for all modules after the graph is complete so cycles work.
+  if (options.throwOnError && errors.length > 0) {
+    throw new PreviewCompileError(errors);
+  }
+
+  // Create module URLs after the graph is complete so cycles work.
   const blobUrls: string[] = [];
-  const makeBlobUrl = (code: string): string => {
+  const moduleUrlMode = options.moduleUrls ?? 'blob';
+  const makeModuleUrl = (code: string): string => {
+    if (moduleUrlMode === 'data') {
+      return `data:text/javascript;base64,${bytesToBase64(encodeText(code))}`;
+    }
     const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
     blobUrls.push(url);
     return url;
@@ -677,7 +711,7 @@ export async function compilePreview(
   }
   const previewModules: PreviewModule[] = [];
   for (const record of modules.values()) {
-    const url = makeBlobUrl(record.code);
+    const url = makeModuleUrl(record.code);
     record.blobUrl = url;
     // Shim records use their full synthetic specifier as the key; local records use the path.
     const isShimRecord = record.path.startsWith(SHIM_MODULE_PREFIX);
@@ -691,10 +725,10 @@ export async function compilePreview(
     });
   }
 
-  const inlineShim = createInlineShimScript({ mockFs: options.mockFs }).replace(
-    /<\/script/gi,
-    '<\\/script',
-  );
+  const inlineShim = createInlineShimScript({
+    mockFs: options.mockFs,
+    bridgeToken,
+  }).replace(/<\/script/gi, '<\\/script');
   const importMapJson = JSON.stringify({ imports: importMap }).replace(/</g, '\\u003c');
   const injection = `${titleTag}<script>${inlineShim}</script>\n<script type="importmap">${importMapJson}</script>\n`;
   if (/<head\b[^>]*>/i.test(html)) {
@@ -711,6 +745,8 @@ export async function compilePreview(
     modules: previewModules,
     importMap,
     warnings,
+    errors,
+    bridgeToken,
     revoke() {
       for (const url of blobUrls) {
         try {

@@ -69,7 +69,7 @@ function createMockGitHub(options: { failAuth?: boolean; suppressRunCreation?: b
     const userRepoCreate = path.match(/^\/user\/repos$/);
     const orgRepoCreate = path.match(/^\/orgs\/([^/]+)\/repos$/);
     if (method === 'POST' && (userRepoCreate || orgRepoCreate)) {
-      const owner = 'octocat';
+      const owner = orgRepoCreate ? decodeURIComponent(orgRepoCreate[1]!) : 'octocat';
       const name = body.name as string;
       const repoKey = key(owner, name);
       if (repos.has(repoKey)) return json(422, { message: 'Repository creation failed.' });
@@ -299,6 +299,64 @@ describe('publishProject', () => {
     const storedMain = Buffer.from(snapshot.tree.get('src/main.tsx')!.content, 'base64').toString('utf8');
     expect(storedMain).toBe(project.files.get('src/main.tsx'));
     expect(snapshot.commit.parents).toEqual([]);
+  });
+
+  it('creates a missing repository for an explicit personal owner through /user/repos', async () => {
+    const github = createMockGitHub();
+    const project = createTauriProject({ name: 'personal-app' });
+    const result = await publishProject(project, {
+      token: 't',
+      owner: 'octocat',
+      fetch: github.fetch,
+    });
+    expect(result.owner).toBe('octocat');
+    expect(result.created).toBe(true);
+    expect(result.files).toBe(project.files.size);
+    expect(
+      github.requests.some((req) => req.method === 'POST' && req.path === '/user/repos'),
+    ).toBe(true);
+    expect(github.requests.some((req) => req.path.startsWith('/orgs/'))).toBe(false);
+    const userIndex = github.requests.findIndex((req) => req.path === '/user');
+    const createIndex = github.requests.findIndex(
+      (req) => req.method === 'POST' && req.path === '/user/repos',
+    );
+    expect(userIndex).toBeGreaterThan(-1);
+    expect(userIndex).toBeLessThan(createIndex);
+  });
+
+  it('creates a missing repository for an organization owner through /orgs', async () => {
+    const github = createMockGitHub();
+    const project = createTauriProject({ name: 'org-new' });
+    const result = await publishProject(project, {
+      token: 't',
+      owner: 'other-org',
+      fetch: github.fetch,
+    });
+    expect(result.owner).toBe('other-org');
+    expect(result.created).toBe(true);
+    expect(
+      github.requests.some(
+        (req) => req.method === 'POST' && req.path === '/orgs/other-org/repos',
+      ),
+    ).toBe(true);
+    expect(github.requests.some((req) => req.path === '/user')).toBe(true);
+    expect(github.snapshot('other-org', 'org-new', 'main').tree.size).toBe(project.files.size);
+  });
+
+  it('uses options.login to pick the user endpoint without fetching /user', async () => {
+    const github = createMockGitHub();
+    const project = createTauriProject({ name: 'login-app' });
+    const result = await publishProject(project, {
+      token: 't',
+      owner: 'octocat',
+      login: 'octocat',
+      fetch: github.fetch,
+    });
+    expect(result.created).toBe(true);
+    expect(github.requests.some((req) => req.path === '/user')).toBe(false);
+    expect(
+      github.requests.some((req) => req.method === 'POST' && req.path === '/user/repos'),
+    ).toBe(true);
   });
 
   it('updates an existing branch with a fast-forward commit based on the current tree', async () => {

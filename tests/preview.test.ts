@@ -3,6 +3,7 @@ import {
   compilePreview,
   createTauriProject,
   LOCAL_MODULE_PREFIX,
+  PreviewCompileError,
   SHIM_MODULE_PREFIX,
 } from '../src/index';
 
@@ -273,16 +274,57 @@ describe('compilePreview', () => {
     expect(app.code).not.toContain('"/vite.svg"');
   });
 
-  it('records warnings for missing imports and Node built-ins without failing', async () => {
-    const build = await compilePreview({
+  it('records errors for missing imports and Node built-ins without failing', async () => {
+    const files = {
       'index.html': '<html><body><script type="module" src="/src/main.ts"></script></body></html>',
       'src/main.ts': `import "./missing";\nimport fs from "node:fs";\nimport custom from "my-custom-pkg";\nconsole.log(fs, custom);\n`,
-    });
-    expect(build.warnings.some((w) => w.includes('Cannot resolve "./missing"'))).toBe(true);
-    expect(build.warnings.some((w) => w.includes('node:fs'))).toBe(true);
+    };
+    const build = await compilePreview(files);
+    expect(build.errors.some((e) => e.includes('Cannot resolve "./missing"'))).toBe(true);
+    expect(build.errors.some((e) => e.includes('node:fs'))).toBe(true);
+    expect(build.warnings).toEqual([]);
     expect(build.importMap['my-custom-pkg']).toBe('https://esm.sh/my-custom-pkg');
     const main = moduleByPath(build, 'src/main.ts');
     expect(main.code).toContain('"my-custom-pkg"');
+
+    const error = await compilePreview(files, { throwOnError: true }).catch((err) => err);
+    expect(error).toBeInstanceOf(PreviewCompileError);
+    expect((error as PreviewCompileError).errors.length).toBeGreaterThanOrEqual(2);
+    expect((error as PreviewCompileError).message).toContain('Preview compile failed');
+  });
+
+  it('records syntax errors and rejects with PreviewCompileError when requested', async () => {
+    const files = {
+      'index.html': '<html><body><script type="module" src="/src/main.ts"></script></body></html>',
+      'src/main.ts': 'const broken = ;',
+    };
+    const build = await compilePreview(files);
+    expect(build.errors.some((e) => e.includes('Failed to compile "src/main.ts"'))).toBe(true);
+    expect(build.warnings).toEqual([]);
+    const broken = moduleByPath(build, 'src/main.ts');
+    expect(broken.code).toContain('throw new Error');
+    await expect(compilePreview(files, { throwOnError: true })).rejects.toBeInstanceOf(
+      PreviewCompileError,
+    );
+  });
+
+  it('can use data URL modules for sandboxed frames and embeds a bridge token', async () => {
+    const build = await compilePreview(
+      {
+        'index.html': '<html><body><script type="module" src="/src/main.ts"></script></body></html>',
+        'src/main.ts': 'export const value = 1;\nconsole.log(value);\n',
+      },
+      { moduleUrls: 'data' },
+    );
+    expect(build.errors).toEqual([]);
+    expect(build.warnings).toEqual([]);
+    expect(build.bridgeToken.length).toBeGreaterThanOrEqual(8);
+    expect(build.html).toContain(build.bridgeToken);
+    const main = moduleByPath(build, 'src/main.ts');
+    expect(main.blobUrl.startsWith('data:text/javascript;base64,')).toBe(true);
+    expect(build.importMap[`${LOCAL_MODULE_PREFIX}src/main.ts`]).toBe(main.blobUrl);
+    expect(Object.values(build.importMap).some((url) => url.startsWith('blob:'))).toBe(false);
+    expect(() => build.revoke()).not.toThrow();
   });
 
   it('supports custom import maps, resolveBare, cdn and mockFs', async () => {

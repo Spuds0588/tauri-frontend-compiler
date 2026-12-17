@@ -55,6 +55,7 @@ export {
   DEFAULT_CDN,
   findPreviewEntry,
   LOCAL_MODULE_PREFIX,
+  PreviewCompileError,
   rewriteCssUrls,
   SHIM_MODULE_PREFIX,
   type BareResolver,
@@ -62,6 +63,8 @@ export {
   type PreviewBuild,
   type PreviewModule,
 } from './preview/compiler.js';
+
+export { COMMIT, VERSION } from './version.js';
 
 export {
   createPreviewUrl,

@@ -7,19 +7,26 @@ interface FakeBrowser {
   alerts: string[];
   opened: string[];
   clipboard: { text: string };
+  messageListeners: ((event: unknown) => void)[];
 }
 
 function createBrowser(mockFs?: Record<string, string>): FakeBrowser {
   const alerts: string[] = [];
   const opened: string[] = [];
   const clipboard = { text: '' };
+  const messageListeners: ((event: unknown) => void)[] = [];
   const sandbox: any = {
     console,
     TextEncoder,
     TextDecoder,
+    setTimeout,
+    clearTimeout,
     alerts,
     opened,
     clipboard,
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      if (type === 'message') messageListeners.push(listener);
+    },
     navigator: {
       clipboard: {
         writeText: async (value: string) => {
@@ -42,7 +49,7 @@ function createBrowser(mockFs?: Record<string, string>): FakeBrowser {
   vm.runInNewContext(createInlineShimScript({ mockFs }), sandbox, {
     filename: 'tauri-preview-shim.js',
   });
-  return { sandbox, alerts, opened, clipboard };
+  return { sandbox, alerts, opened, clipboard, messageListeners };
 }
 
 function decode(bytes: unknown): string {
@@ -192,6 +199,76 @@ describe('inline Tauri shim', () => {
     await expect(
       internals.invoke('plugin:fs|read_text_file', { path: '/app/data/missing.txt' }),
     ).rejects.toThrow(/No such file or directory/);
+  });
+
+  it('routes commands through postMessage when the parent is cross-origin', async () => {
+    const browser = createBrowser();
+    const calls: { cmd: string; args: unknown }[] = [];
+    const posted: { type?: string }[] = [];
+    const parent = {
+      __TAURI_PREVIEW_HOST__: {},
+      postMessage(message: { type?: string; token?: string; id?: number; cmd?: string; args?: unknown }) {
+        posted.push(message);
+        const reply = (data: Record<string, unknown>) => {
+          Promise.resolve().then(() => {
+            for (const listener of browser.messageListeners) listener({ data });
+          });
+        };
+        if (message.type === 'hello') {
+          reply({ source: 'tauri-preview-host', type: 'ready', token: message.token });
+          return;
+        }
+        if (message.type === 'invoke') {
+          const args = (message.args ?? {}) as Record<string, unknown>;
+          calls.push({ cmd: message.cmd!, args });
+          if (message.cmd === 'greet') {
+            reply({
+              source: 'tauri-preview-host',
+              type: 'result',
+              token: message.token,
+              id: message.id,
+              ok: true,
+              value: `Hello, ${String(args.name)}!`,
+            });
+            return;
+          }
+          if (message.cmd === 'fail') {
+            reply({
+              source: 'tauri-preview-host',
+              type: 'result',
+              token: message.token,
+              id: message.id,
+              ok: false,
+              error: { message: 'Bridge failure' },
+            });
+            return;
+          }
+          reply({
+            source: 'tauri-preview-host',
+            type: 'result',
+            token: message.token,
+            id: message.id,
+            ok: false,
+            error: { message: 'unhandled', code: 'TAURI_PREVIEW_UNHANDLED' },
+          });
+        }
+      },
+    };
+    browser.sandbox.parent = parent;
+    const internals = browser.sandbox.__TAURI_INTERNALS__;
+    expect(await internals.invoke('greet', { name: 'Ada' })).toBe('Hello, Ada!');
+    expect(calls[0]).toEqual({ cmd: 'greet', args: { name: 'Ada' } });
+    expect(posted[0]).toMatchObject({ source: 'tauri-preview', type: 'hello' });
+    await expect(internals.invoke('fail', {})).rejects.toThrow('Bridge failure');
+    // Unhandled host commands fall back to the built-in mocks.
+    await internals.invoke('plugin:clipboard-manager|write_text', { text: 'via bridge' });
+    expect(await internals.invoke('plugin:clipboard-manager|read_text', {})).toBe('via bridge');
+    // Uncloneable arguments reject with a clear message.
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    await expect(internals.invoke('greet', circular)).rejects.toThrow(
+      /Could not send preview arguments/,
+    );
   });
 
   it('routes commands to the host first, then falls back to built-ins', async () => {

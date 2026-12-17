@@ -1,12 +1,15 @@
 export interface InlineShimOptions {
   /** Initial files in the in-memory filesystem. Keys are absolute paths or root-relative paths. */
   mockFs?: Record<string, string>;
+  /** Token for the postMessage preview host bridge. Generated when omitted. */
+  bridgeToken?: string;
 }
 
 const INLINE_SHIM_TEMPLATE = `(function () {
   'use strict';
 
   var mockFs = __MOCK_FS_JSON__;
+  var BRIDGE_TOKEN = __BRIDGE_TOKEN_JSON__;
   var PREVIEW_PREFIX = '[tauri preview] ';
   var BASE_DIRS = {
     1: '/app/audio',
@@ -457,21 +460,163 @@ const INLINE_SHIM_TEMPLATE = `(function () {
     return null;
   }
 
+  var bridgeStatus = 'unknown';
+  var bridgeWaiting = [];
+  var bridgePending = new Map();
+  var bridgeNextId = 1;
+  var bridgeHelloSent = false;
+
+  function bridgeTargets() {
+    var targets = [];
+    try {
+      if (window.parent && window.parent !== window) targets.push(window.parent);
+    } catch (error) { /* ignore */ }
+    try {
+      if (window.opener && window.opener !== window && targets.indexOf(window.opener) === -1) {
+        targets.push(window.opener);
+      }
+    } catch (error) { /* ignore */ }
+    return targets;
+  }
+
+  function postBridge(message) {
+    var targets = bridgeTargets();
+    var sent = false;
+    for (var i = 0; i < targets.length; i++) {
+      try {
+        targets[i].postMessage(message, '*');
+        sent = true;
+      } catch (error) { /* closed or blocked window */ }
+    }
+    return sent;
+  }
+
+  function sendBridgeHello() {
+    if (bridgeHelloSent) return;
+    bridgeHelloSent = true;
+    postBridge({ source: 'tauri-preview', type: 'hello', token: BRIDGE_TOKEN });
+  }
+
+  function sanitizeBridgeValue(value) {
+    if (value === undefined) return undefined;
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function invokeViaBridge(cmd, args) {
+    return new Promise(function (resolve, reject) {
+      if (bridgeStatus === 'none') {
+        var noneError = new Error('No preview host is connected.');
+        noneError.code = 'TAURI_PREVIEW_NO_BRIDGE';
+        reject(noneError);
+        return;
+      }
+      function send() {
+        var id = bridgeNextId++;
+        var payload;
+        try {
+          payload = sanitizeBridgeValue(args);
+        } catch (error) {
+          reject(new Error('Could not send preview arguments for command "' + cmd + '".'));
+          return;
+        }
+        bridgePending.set(id, { resolve: resolve, reject: reject });
+        if (!postBridge({
+          source: 'tauri-preview',
+          type: 'invoke',
+          token: BRIDGE_TOKEN,
+          id: id,
+          cmd: cmd,
+          args: payload
+        })) {
+          bridgePending.delete(id);
+          var noTarget = new Error('No preview host is connected.');
+          noTarget.code = 'TAURI_PREVIEW_NO_BRIDGE';
+          reject(noTarget);
+        }
+      }
+      if (bridgeStatus === 'ready') {
+        send();
+        return;
+      }
+      if (!bridgeTargets().length) {
+        bridgeStatus = 'none';
+        var noWindow = new Error('No preview host is connected.');
+        noWindow.code = 'TAURI_PREVIEW_NO_BRIDGE';
+        reject(noWindow);
+        return;
+      }
+      sendBridgeHello();
+      var timer;
+      function start() {
+        clearTimeout(timer);
+        send();
+      }
+      bridgeWaiting.push(start);
+      timer = setTimeout(function () {
+        var index = bridgeWaiting.indexOf(start);
+        if (index !== -1) bridgeWaiting.splice(index, 1);
+        if (bridgeStatus === 'unknown') bridgeStatus = 'none';
+        var timeoutError = new Error('No preview host is connected.');
+        timeoutError.code = 'TAURI_PREVIEW_NO_BRIDGE';
+        reject(timeoutError);
+      }, 300);
+    });
+  }
+
+  function handleBridgeMessage(event) {
+    var data = event && event.data;
+    if (!data || data.source !== 'tauri-preview-host' || data.token !== BRIDGE_TOKEN) return;
+    if (data.type === 'ready') {
+      bridgeStatus = 'ready';
+      var queued = bridgeWaiting;
+      bridgeWaiting = [];
+      for (var i = 0; i < queued.length; i++) queued[i]();
+      return;
+    }
+    if (data.type === 'result') {
+      var pending = bridgePending.get(data.id);
+      if (!pending) return;
+      bridgePending.delete(data.id);
+      if (data.ok) {
+        pending.resolve(data.value);
+        return;
+      }
+      var info = data.error || {};
+      var error = new Error(info.message || 'Preview host command failed.');
+      if (info.code) error.code = info.code;
+      pending.reject(error);
+    }
+  }
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('message', handleBridgeMessage);
+  }
+
   function invoke(cmd, args) {
     args = args || {};
     return Promise.resolve().then(function () {
       var host = findHost();
-      if (!host) return builtin(cmd, args);
-      return Promise.resolve()
-        .then(function () {
-          return host.invoke(cmd, args);
-        })
-        .catch(function (error) {
-          if (error && error.code === 'TAURI_PREVIEW_UNHANDLED') {
-            return builtin(cmd, args);
-          }
-          throw error;
-        });
+      if (host) {
+        return Promise.resolve()
+          .then(function () {
+            return host.invoke(cmd, args);
+          })
+          .catch(function (error) {
+            if (error && error.code === 'TAURI_PREVIEW_UNHANDLED') {
+              return builtin(cmd, args);
+            }
+            throw error;
+          });
+      }
+      return invokeViaBridge(cmd, args).catch(function (error) {
+        if (
+          error &&
+          (error.code === 'TAURI_PREVIEW_NO_BRIDGE' || error.code === 'TAURI_PREVIEW_UNHANDLED')
+        ) {
+          return builtin(cmd, args);
+        }
+        throw error;
+      });
     });
   }
 
@@ -510,11 +655,34 @@ const INLINE_SHIM_TEMPLATE = `(function () {
 })();
 `;
 
+/** Make a random token for the postMessage preview host bridge. */
+export function createBridgeToken(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      let token = '';
+      for (const byte of bytes) token += byte.toString(16).padStart(2, '0');
+      return token;
+    }
+  } catch {
+    // Use the fallback below.
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
 /** Build the inline bootstrap script that installs the Tauri shim before app modules run. */
 export function createInlineShimScript(options: InlineShimOptions = {}): string {
   const mockFsJson = JSON.stringify(options.mockFs ?? {}).replace(/</g, '\\u003c');
+  const bridgeToken = JSON.stringify(options.bridgeToken ?? createBridgeToken()).replace(
+    /</g,
+    '\\u003c',
+  );
   return (
-    INLINE_SHIM_TEMPLATE.replace('__MOCK_FS_JSON__', mockFsJson) +
+    INLINE_SHIM_TEMPLATE.replace('__MOCK_FS_JSON__', mockFsJson).replace(
+      '__BRIDGE_TOKEN_JSON__',
+      bridgeToken,
+    ) +
     '\n//# sourceURL=tauri-preview-shim.js\n'
   );
 }

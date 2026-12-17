@@ -20,6 +20,11 @@ export interface GitHubOptions {
 export interface PublishProjectOptions extends GitHubOptions {
   /** Repository owner (user or organization). Defaults to the token's user. */
   owner?: string;
+  /**
+   * Login of the token user. Defaults to the login returned by GitHub when
+   * needed. Used to choose `/user/repos` when creating a missing repository.
+   */
+  login?: string;
   /** Repository name. Defaults to the project name for generated projects. */
   repo?: string;
   /** Branch to commit to. Defaults to the repository's default branch. */
@@ -176,9 +181,9 @@ export async function publishProject(
   const files = toFileMap(project);
   if (files.size === 0) throw new Error('Cannot publish an empty project.');
 
-  let login: string | undefined;
+  let login = options.login;
   if (!options.owner) {
-    login = (await getAuthenticatedUser(options)).login;
+    login = login ?? (await getAuthenticatedUser(options)).login;
   }
   const owner = options.owner ?? login!;
   const repo = options.repo ?? (isTauriProject(project) ? project.name : undefined);
@@ -198,8 +203,12 @@ export async function publishProject(
         repoPath,
       );
     }
+    // An explicit owner can be a personal account or an organization. Resolve
+    // the authenticated login before deciding which create endpoint to use.
+    const authenticatedLogin = login ?? (await getAuthenticatedUser(options)).login;
+    login = authenticatedLogin;
     const createPath =
-      login !== undefined && owner.toLowerCase() === login.toLowerCase()
+      owner.toLowerCase() === authenticatedLogin.toLowerCase()
         ? '/user/repos'
         : `/orgs/${encodeSegment(owner)}/repos`;
     repoInfo = await request<RepoInfo>(options, 'POST', createPath, {

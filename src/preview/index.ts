@@ -82,6 +82,109 @@ function isIframe(target: unknown): target is HTMLIFrameElement {
   );
 }
 
+function sandboxAllowsSameOrigin(sandbox: string | false | undefined): boolean {
+  if (sandbox === false) return true;
+  const value = sandbox === undefined ? DEFAULT_SANDBOX : sandbox;
+  return value.split(/\s+/).includes('allow-same-origin');
+}
+
+function withModuleUrlMode(options: MountPreviewOptions): MountPreviewOptions {
+  if (options.moduleUrls !== undefined) return options;
+  if (sandboxAllowsSameOrigin(options.sandbox)) return options;
+  return { ...options, moduleUrls: 'data' };
+}
+
+interface PreviewBridgeMessage {
+  source?: unknown;
+  type?: unknown;
+  token?: unknown;
+  id?: unknown;
+  cmd?: unknown;
+  args?: unknown;
+}
+
+interface BridgeInstallOptions {
+  getHost: () => PreviewHost;
+  getToken: () => string;
+  allowSource?: (source: MessageEventSource | null) => boolean;
+}
+
+function postToSource(source: MessageEventSource | null, message: unknown): void {
+  if (!source) return;
+  const target = source as {
+    postMessage?: (message: unknown, targetOrigin: string) => void;
+  };
+  if (typeof target.postMessage === 'function') target.postMessage(message, '*');
+}
+
+function installMessageBridge(hostWindow: Window, options: BridgeInstallOptions): () => void {
+  const listener = (event: MessageEvent) => {
+    const data = event.data as PreviewBridgeMessage | null | undefined;
+    if (!data || typeof data !== 'object') return;
+    if (data.source !== 'tauri-preview') return;
+    if (data.token !== options.getToken()) return;
+    if (options.allowSource && !options.allowSource(event.source)) return;
+    const token = String(data.token);
+    if (data.type === 'hello') {
+      postToSource(event.source, { source: 'tauri-preview-host', type: 'ready', token });
+      return;
+    }
+    if (data.type !== 'invoke' || typeof data.cmd !== 'string') return;
+    const id = data.id;
+    const reply = (message: Record<string, unknown>) => {
+      postToSource(event.source, {
+        source: 'tauri-preview-host',
+        token,
+        id,
+        type: 'result',
+        ...message,
+      });
+    };
+    const args =
+      data.args && typeof data.args === 'object'
+        ? (data.args as Record<string, unknown>)
+        : {};
+    const cmd = data.cmd;
+    void Promise.resolve()
+      .then(() => options.getHost().invoke(cmd, args))
+      .then(
+        (value) => {
+          try {
+            reply({ ok: true, value });
+          } catch {
+            try {
+              reply({
+                ok: false,
+                error: { message: 'The preview host result could not be sent to the frame.' },
+              });
+            } catch {
+              // The frame is closed.
+            }
+          }
+        },
+        (error: unknown) => {
+          const info =
+            error && typeof error === 'object'
+              ? (error as { code?: unknown })
+              : undefined;
+          try {
+            reply({
+              ok: false,
+              error: {
+                message: error instanceof Error ? error.message : String(error),
+                ...(info?.code ? { code: String(info.code) } : {}),
+              },
+            });
+          } catch {
+            // The frame is closed.
+          }
+        },
+      );
+  };
+  hostWindow.addEventListener('message', listener);
+  return () => hostWindow.removeEventListener('message', listener);
+}
+
 /**
  * Compile a project and show it in an iframe. Tauri `invoke()` calls are routed
  * to `options.commands`, and built-in browser mocks handle events, dialogs,
@@ -99,7 +202,7 @@ export async function mountPreview(
   let currentProject = project;
   let currentOptions: MountPreviewOptions = { ...options };
   let currentCommands: PreviewCommands = { ...(options.commands ?? {}) };
-  let currentBuild = await compilePreview(currentProject, currentOptions);
+  let currentBuild = await compilePreview(currentProject, withModuleUrlMode(currentOptions));
 
   const hostWindow = (target.ownerDocument?.defaultView ?? window) as HostWindow;
   const host = createHost(() => currentCommands);
@@ -121,6 +224,11 @@ export async function mountPreview(
   const sandbox = options.sandbox === undefined ? DEFAULT_SANDBOX : options.sandbox;
   if (sandbox === false) iframe.removeAttribute('sandbox');
   else iframe.setAttribute('sandbox', sandbox);
+  const uninstallBridge = installMessageBridge(hostWindow, {
+    getHost: () => host,
+    getToken: () => currentBuild.bridgeToken,
+    allowSource: (source) => source === iframe.contentWindow,
+  });
   iframe.srcdoc = currentBuild.html;
 
   let destroyed = false;
@@ -137,7 +245,10 @@ export async function mountPreview(
         ...nextOptions,
         commands: { ...currentCommands, ...(nextOptions?.commands ?? {}) },
       };
-      const nextBuild = await compilePreview(nextProject ?? currentProject, mergedOptions);
+      const nextBuild = await compilePreview(
+        nextProject ?? currentProject,
+        withModuleUrlMode(mergedOptions),
+      );
       currentProject = nextProject ?? currentProject;
       currentOptions = mergedOptions;
       currentCommands = mergedOptions.commands ?? {};
@@ -152,6 +263,7 @@ export async function mountPreview(
       if (destroyed) return;
       destroyed = true;
       currentBuild.revoke();
+      uninstallBridge();
       uninstallHost();
       iframe.removeAttribute('srcdoc');
       if (ownsIframe) iframe.remove();
@@ -176,6 +288,10 @@ export async function createPreviewUrl(
   const host = createHost(() => commands);
   const hostWindow = window as unknown as HostWindow;
   const uninstallHost = installPreviewHost(hostWindow, host);
+  const uninstallBridge = installMessageBridge(window, {
+    getHost: () => host,
+    getToken: () => build.bridgeToken,
+  });
   const blob = new Blob([build.html], { type: 'text/html' });
   const url = URL.createObjectURL(blob);
   let revoked = false;
@@ -188,6 +304,7 @@ export async function createPreviewUrl(
     revoke() {
       if (revoked) return;
       revoked = true;
+      uninstallBridge();
       uninstallHost();
       build.revoke();
       URL.revokeObjectURL(url);
